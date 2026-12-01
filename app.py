@@ -582,9 +582,11 @@ class Api:
             y, m = int(q.get("year", [0])[0]), int(q.get("month", [0])[0])
             state, info = cap_state(self.db, self.settings(), y, m)
         breakdown = []
+        # v1.12.2: wallet EXPENSE only — piggy withdrawals are a transfer,
+        # not a spending category (parity with the Android DAO).
         rows = self.db.execute(
             "SELECT category, SUM(amountKopecks) AS t FROM transactions "
-            "WHERE type IN ('EXPENSE','SAVINGS_SPEND') AND date>=? AND date<? "
+            "WHERE type='EXPENSE' AND date>=? AND date<? "
             "GROUP BY category ORDER BY t DESC",
             (start, end)).fetchall()
         total_exp = sum(r["t"] for r in rows)
@@ -941,10 +943,11 @@ class Api:
             # v1.11.6: the piggy line is the NET of SAVINGS_SPEND
             acc += t["savings"] - t["savings_spend"]
             cum.append(acc)
+        # v1.12.2: wallet EXPENSE only (see the dashboard breakdown above)
         rows = self.db.execute(
             "SELECT category, SUM(amountKopecks) AS t FROM transactions "
-            "WHERE type IN ('EXPENSE','SAVINGS_SPEND') "
-            "AND date>=? AND date<? GROUP BY category ORDER BY t DESC", (y0, y1)).fetchall()
+            "WHERE type='EXPENSE' AND date>=? AND date<? "
+            "GROUP BY category ORDER BY t DESC", (y0, y1)).fetchall()
         total_exp = sum(r["t"] for r in rows)
         top5 = [{"category": r["category"], "amountKopecks": r["t"]} for r in rows[:5]]
         donut = list(top5)
@@ -995,7 +998,7 @@ class Api:
                  "avgKopecks": int(round(r["total"] / r["cnt"]))}
                 for r in self.db.execute(
                     "SELECT category, COUNT(*) AS cnt, SUM(amountKopecks) AS total "
-                    "FROM transactions WHERE type IN ('EXPENSE','SAVINGS_SPEND') "
+                    "FROM transactions WHERE type='EXPENSE' "
                     "AND date>=? AND date<? "
                     "GROUP BY category ORDER BY cnt DESC, total DESC LIMIT 6",
                     (start, end))]
@@ -1006,11 +1009,11 @@ class Api:
         top5trend = []
         for r in self.db.execute(
                 "SELECT category, SUM(amountKopecks) AS t FROM transactions "
-                "WHERE type IN ('EXPENSE','SAVINGS_SPEND') AND date>=? AND date<? "
+                "WHERE type='EXPENSE' AND date>=? AND date<? "
                 "GROUP BY category ORDER BY t DESC LIMIT 5", (m_start, m_end)):
             prev = self.db.execute(
                 "SELECT COALESCE(SUM(amountKopecks),0) FROM transactions "
-                "WHERE type IN ('EXPENSE','SAVINGS_SPEND') AND category=? AND date>=? AND date<?",
+                "WHERE type='EXPENSE' AND category=? AND date>=? AND date<?",
                 (r["category"], pm_start, pm_end)).fetchone()[0]
             top5trend.append({
                 "category": r["category"], "amountKopecks": r["t"],
@@ -1060,7 +1063,7 @@ class Api:
              "amountKopecks": r["amountKopecks"]}
             for r in self.db.execute(
                 "SELECT date, category, description, amountKopecks FROM transactions "
-                "WHERE type IN ('EXPENSE','SAVINGS_SPEND') AND date>=? AND date<? "
+                "WHERE type='EXPENSE' AND date>=? AND date<? "
                 "ORDER BY amountKopecks DESC LIMIT 10", (month_start_ago(3), t0 + 1))
         ]
 
@@ -1082,7 +1085,7 @@ class Api:
         wd = [0] * 7
         for r in self.db.execute(
                 "SELECT date, SUM(amountKopecks) AS t FROM transactions "
-                "WHERE type IN ('EXPENSE','SAVINGS_SPEND') AND date>=? AND date<? GROUP BY date",
+                "WHERE type='EXPENSE' AND date>=? AND date<? GROUP BY date",
                 (y0, y1)):
             d = date(1970, 1, 1) + timedelta(days=r["date"])
             wd[d.weekday()] += r["t"]
@@ -1091,7 +1094,7 @@ class Api:
         # 10) calendar heatmap: daily expenses, last 12 months
         cal_rows = self.db.execute(
             "SELECT date, SUM(amountKopecks) AS t FROM transactions "
-            "WHERE type IN ('EXPENSE','SAVINGS_SPEND') AND date>=? AND date<? GROUP BY date",
+            "WHERE type='EXPENSE' AND date>=? AND date<? GROUP BY date",
             (month_start_ago(12),
              epoch_day(date(cy, cm, 1)) + dim)).fetchall()
         calDays = [{"date": r["date"], "amountKopecks": r["t"]} for r in cal_rows]
