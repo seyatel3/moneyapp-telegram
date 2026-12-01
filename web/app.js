@@ -54,13 +54,20 @@ function catIcon(name) {
   // Parity with Android: (name.hashCode() and 0x7fffffff) % fallbacks.size
   return ICON_FALLBACKS[(javaHash(name) & 0x7fffffff) % ICON_FALLBACKS.length];
 }
+// v1.12.0: currency symbol comes from settings (Android parity — no hard ₽)
+function cur() { return (state.settings && state.settings.currencySymbol) || "₽"; }
 function fmtMoney(kop, signed = false) {
   const neg = kop < 0, a = Math.abs(kop);
   let s = Math.floor(a / 100).toLocaleString("ru-RU");
   const k = a % 100;
   if (k) s += "," + String(k).padStart(2, "0");
-  s += " ₽";
+  s += " " + cur();
   return (neg ? "−" : (signed ? "+" : "")) + s;
+}
+// v1.12.0: amount → kopecks with decimal support, same as Android amountToKopecks
+function toKopecks(text) {
+  const v = parseFloat(String(text ?? "").trim().replace(",", "."));
+  return isFinite(v) ? Math.round(v * 100) : 0;
 }
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 function dayLabel(e) {
@@ -93,6 +100,8 @@ const state = {
   filters: { type: null, q: "", start: null, end: null },
   tx: [],
   budgetPeriod: { year: NOW.getFullYear(), month: NOW.getMonth() + 1 },
+  // v1.12.0: analytics year switcher (Android parity), resets on tab re-entry
+  analyticsYear: NOW.getFullYear(),
   sheetTxId: null,
 };
 // Budget template UI (Settings): must outlive re-renders, otherwise group
@@ -846,7 +855,7 @@ function renderOpList() {
         <div class="ico" style="background:${hexA(tint, 0.14)};color:${tint}"><span class="msrc">${catIcon(t.category)}</span></div>
         <div class="body"><div class="main">${esc(main)}</div>
         ${t.description ? `<div class="sub">${esc(t.category)}${t.paymentMethod === "CASH" ? " • Наличные" : ""}</div>` : `<div class="sub">${t.paymentMethod === "CASH" ? "Наличные" : ""}</div>`}</div>
-        <div class="amt" style="color:${TYPE_COLOR[t.type]}">${t.type === "INCOME" ? "+" : "−"}${fmtMoney(t.amountKopecks).replace(" ₽", "")} ₽</div>
+        <div class="amt" style="color:${TYPE_COLOR[t.type]}">${t.type === "INCOME" ? "+" : "−"}${fmtMoney(t.amountKopecks).replace(" " + cur(), "")} ${cur()}</div>
       </div>`;
     }
   }
@@ -896,8 +905,8 @@ function openTxSheet(tx) {
       <h2 style="margin:0">${editing ? "Изменить транзакцию" : "Новая транзакция"}</h2>
       <button class="iconbtn" id="shClose" aria-label="Закрыть"><span class="msrc">close</span></button>
     </div>
-    <div class="field"><label>Сумма (₽)</label>
-      <input id="shAmount" class="amount" inputmode="numeric" placeholder="0" value="${esc(amount)}"></div>
+    <div class="field"><label>Сумма (${cur()})</label>
+      <input id="shAmount" class="amount" inputmode="decimal" placeholder="0" value="${esc(amount)}"></div>
     <div class="seg2x2" id="shType">
       <div class="seg"><button data-t="INCOME" class="${type === "INCOME" ? "active" : ""}"><span class="msrc">trending_up</span>Доход</button><button data-t="EXPENSE" class="${type === "EXPENSE" ? "active" : ""}"><span class="msrc">trending_down</span>Расход</button></div>
       <div class="seg"><button data-t="SAVINGS" class="${type === "SAVINGS" ? "active" : ""}"><span class="msrc">savings</span>Копилка</button><button data-t="SAVINGS_SPEND" class="${type === "SAVINGS_SPEND" ? "active" : ""}"><span class="msrc">paid</span>Из накоплений</button></div>
@@ -927,10 +936,17 @@ function openTxSheet(tx) {
   }
   function updSave() {
     const amt = sh.querySelector("#shAmount").value;
-    sh.querySelector("#shSave").disabled = !(amt && selCat);
+    sh.querySelector("#shSave").disabled = !(toKopecks(amt) > 0 && selCat);
   }
   renderCats();
-  sh.querySelector("#shAmount").oninput = (e) => { e.target.value = e.target.value.replace(/\D/g, ""); updSave(); };
+  // v1.12.0: decimals allowed (one separator), like the Android field
+  sh.querySelector("#shAmount").oninput = (e) => {
+    let v = e.target.value.replace(/[^0-9.,]/g, "");
+    const sep = v.search(/[.,]/);
+    if (sep >= 0) v = v.slice(0, sep + 1) + v.slice(sep + 1).replace(/[.,]/g, "");
+    e.target.value = v;
+    updSave();
+  };
   updSave();
   sh.querySelectorAll("#shType button").forEach(b => b.onclick = () => {
     sh.querySelectorAll("#shType button").forEach(x => x.classList.remove("active"));
@@ -947,13 +963,12 @@ function openTxSheet(tx) {
   });
   sh.querySelector("#shClose").onclick = closeSheet;
   sh.querySelector("#shSave").onclick = async () => {
-    const amt = parseInt(sh.querySelector("#shAmount").value, 10);
     const dv = sh.querySelector("#shDate").value;
     const body = {
       type: sh.querySelector("#shType .active").dataset.t,
       category: selCat,
       description: sh.querySelector("#shDesc").value.trim(),
-      amountKopecks: amt * 100,
+      amountKopecks: toKopecks(sh.querySelector("#shAmount").value),
       paymentMethod: sh.querySelector("#shPay .active").dataset.p,
       note: sh.querySelector("#shNote").value.trim() || null,
       date: dv ? epochDay(+dv.slice(0, 4), +dv.slice(5, 7), +dv.slice(8, 10)) : todayEpoch(),
@@ -1100,6 +1115,7 @@ function paintBudget(b) {
         <button class="iconbtn" id="bPrev"><span class="msrc">chevron_left</span></button>
         <div class="mid"><div class="m">${MONTHS_FULL[bp.month - 1]}</div><div class="y">${bp.year}</div></div>
         <button class="iconbtn" id="bNext"><span class="msrc">chevron_right</span></button>
+        <button class="iconbtn" id="bToday" aria-label="Текущий месяц"><span class="msrc">date_range</span></button>
       </div>
       ${capHtml}
       <button class="btn tonal" id="bAddPlan" style="margin-bottom:8px"><span class="msrc">add</span>Добавить план</button>
@@ -1115,6 +1131,10 @@ function paintBudget(b) {
       let m = bp.month + 1, y = bp.year;
       if (m > 12) { m = 1; y++; }
       bp.month = m; bp.year = y; renderBudget();
+    };
+    // v1.12.0: jump back to the current month (Android parity)
+    el.querySelector("#bToday").onclick = () => {
+      bp.month = NOW.getMonth() + 1; bp.year = NOW.getFullYear(); renderBudget();
     };
     el.querySelector("#bAddPlan").onclick = () => openPlanDialog(null);
     el.querySelectorAll("[data-plan]").forEach(c => c.onclick = () => {
@@ -1138,21 +1158,21 @@ function openPlanDialog(plan) {
         <button data-t="SAVINGS" class="${selType === "SAVINGS" ? "active" : ""}">Сбережения</button>
       </div>
       <div class="field"><label>Категория</label><div class="catflow" id="plCats"></div></div>
-      <div class="field"><label>План (₽)</label><input id="plAmt" class="num" inputmode="numeric" value="${plan ? Math.floor(plan.planned / 100) : ""}"></div>
+      <div class="field"><label>План (${cur()})</label><input id="plAmt" class="num" inputmode="decimal" value="${plan ? Math.floor(plan.planned / 100) : ""}"></div>
       ${plan && plan.source === "template" ? `<div class="footer-note" style="margin-top:2px">План из шаблона по категориям. Сохранение задаст план только на этот месяц; сам шаблон (в Настройках) не изменится.</div>` : ""}
       ${plan && plan.source === "prev" ? `<div class="footer-note" style="margin-top:2px">План скопирован из прошлого месяца. Сохранение задаст план только на этот месяц.</div>` : ""}`,
     buttons: [
       { label: "Отмена", cls: "", act: "c", onclick: () => {} },
       { label: editing ? "Сохранить" : "Добавить", cls: "", act: "s", close: false, onclick: async () => {
-          const amt = parseInt(dv.querySelector("#plAmt").value, 10);
-          if (!selCat || !(amt > 0)) { snackbar("Заполните категорию и сумму"); return; }
+          const kop = toKopecks(dv.querySelector("#plAmt").value);
+          if (!selCat || !(kop > 0)) { snackbar("Заполните категорию и сумму"); return; }
           const btn = dv.querySelector(".dbtn[data-act='s']");
           btn.disabled = true; btn.textContent = "Сохраняю…";
           try {
             // the POST response carries the fresh budget — no extra GET needed
             const b = await api("POST", "/api/budget/plan", {
               year: state.budgetPeriod.year, month: state.budgetPeriod.month,
-              category: selCat, type: selType, plannedAmountKopecks: amt * 100,
+              category: selCat, type: selType, plannedAmountKopecks: kop,
             });
             snackbar("План сохранён");
             closeDialog();
@@ -1164,6 +1184,15 @@ function openPlanDialog(plan) {
         } },
       ...(editing && plan.source === "explicit" ? [{ label: "Удалить", cls: "danger", act: "d", close: false, onclick: async () => {
           const btn = dv.querySelector(".dbtn[data-act='d']");
+          // v1.12.0: two-step confirm (Android parity) — first tap arms the button
+          if (btn.dataset.arm !== "1") {
+            btn.dataset.arm = "1";
+            btn.textContent = "Точно удалить?";
+            setTimeout(() => {
+              if (btn.isConnected) { btn.dataset.arm = "0"; btn.textContent = "Удалить"; }
+            }, 3500);
+            return;
+          }
           btn.disabled = true; btn.textContent = "Удаляю…";
           try {
             const b = await api("DELETE", "/api/budget/plan", null, {
@@ -1279,17 +1308,17 @@ function goalDialog(g) {
     fields: [
       { id: "name", label: "Название", value: g ? g.name : "" },
       { id: "desc", label: "Описание", value: g ? g.description : "" },
-      { id: "target", label: "Целевая сумма (₽)", type: "number", cls: "num", value: g ? Math.floor(g.targetAmountKopecks / 100) : "" },
+      { id: "target", label: `Целевая сумма (${cur()})`, type: "number", cls: "num", value: g ? Math.floor(g.targetAmountKopecks / 100) : "" },
       { id: "deadline", label: "Срок (ГГГГ-ММ-ДД)", type: "date", value: g ? isoDate(g.deadline) : isoDate(todayEpoch() + 30) },
     ],
     buttons: [
       { label: "Отмена", cls: "", act: "c", onclick: () => {} },
       { label: editing ? "Сохранить" : "Создать", cls: "", act: "s", onclick: async (vals) => {
-          const target = parseInt(vals.target, 10);
+          const target = toKopecks(vals.target);
           if (!vals.name.trim() || !(target > 0)) { snackbar("Заполните название и сумму"); return; }
           const dv = document.getElementById("dialog");
           const dl = dv.querySelector("#dlg_deadline").value;
-          const body = { name: vals.name.trim(), description: vals.desc, targetAmountKopecks: target * 100,
+          const body = { name: vals.name.trim(), description: vals.desc, targetAmountKopecks: target,
                          deadline: dl ? epochDay(+dl.slice(0, 4), +dl.slice(5, 7), +dl.slice(8, 10)) : todayEpoch() };
           try {
             if (editing) await api("PUT", "/api/goals", body, { id: g.id });
@@ -1306,14 +1335,14 @@ function contributeDialog(g) {
   dialog({
     title: `Взнос в ${g.name}`,
     text: `Накоплено: ${fmtMoney(g.currentKopecks)}<br>Осталось: ${fmtMoney(Math.max(0, g.targetAmountKopecks - g.currentKopecks))}`,
-    fields: [{ id: "amt", label: "Сумма взноса (₽)", type: "number", cls: "num" }],
+    fields: [{ id: "amt", label: `Сумма взноса (${cur()})`, type: "number", cls: "num" }],
     buttons: [
       { label: "Отмена", cls: "", act: "c", onclick: () => {} },
       { label: "Внести", cls: "", act: "s", onclick: async (vals) => {
-          const amt = parseInt(vals.amt, 10);
+          const amt = toKopecks(vals.amt);
           if (!(amt > 0)) { snackbar("Введите сумму"); return; }
           try {
-            await api("POST", "/api/goals_contribute", { amountKopecks: amt * 100 }, { id: g.id });
+            await api("POST", "/api/goals_contribute", { amountKopecks: amt }, { id: g.id });
             snackbar("Взнос добавлен в копилку");
             renderGoals();
           } catch (e) { snackbar(e.message); }
@@ -1326,12 +1355,19 @@ function contributeDialog(g) {
 async function renderAnalytics() {
   const el = document.getElementById("screen-analytics");
   el.innerHTML = `<div class="loading" style="padding:40px;text-align:center;color:var(--on-surface-var)">Загрузка…</div>`;
-  const year = NOW.getFullYear();
+  // v1.12.0: year switcher (Android parity) — capped at the current year
+  const year = state.analyticsYear || NOW.getFullYear();
+  state.analyticsYear = year;
   let a;
   try { a = await api("GET", "/api/analytics", null, { year }); }
   catch (e) { el.innerHTML = errBox(e); return; }
   const activeMonths = a.monthly.filter(m => m.income > 0 || m.expenses > 0 || m.savings > 0);
   el.innerHTML = `
+    <div class="card" style="display:flex;align-items:center;justify-content:space-between;padding:6px 10px">
+      <button class="iconbtn" id="anaPrev" aria-label="Предыдущий год"><span class="msrc">chevron_left</span></button>
+      <span id="anaYear" style="font-weight:700;font-size:15px">${year}</span>
+      <button class="iconbtn" id="anaNext" aria-label="Следующий год"${year >= NOW.getFullYear() ? " disabled" : ""}><span class="msrc">chevron_right</span></button>
+    </div>
     <div class="card chart-card"><div class="card-row"><span class="card-title"><span class="msrc">bar_chart</span>Доходы / Расходы</span>${infoBtn("bars")}</div>
       <canvas id="chBars" height="200"></canvas>
       <div class="legend"><span><i style="background:var(--income)"></i>Доход</span><span><i style="background:var(--expense)"></i>Расход</span></div></div>
@@ -1387,6 +1423,11 @@ async function renderAnalytics() {
   renderWeekday(el.querySelector("#weekday"), a.weekday);
   renderHeatmap(el.querySelector("#heatmap"), a.calendar);
   wireInfoButtons(el);
+  // v1.12.0: year switcher
+  el.querySelector("#anaPrev").onclick = () => { state.analyticsYear = year - 1; renderAnalytics(); };
+  el.querySelector("#anaNext").onclick = () => {
+    if (year < NOW.getFullYear()) { state.analyticsYear = year + 1; renderAnalytics(); }
+  };
 }
 
 // ---- explanations: what each card shows and how it is calculated (v1.11.2)
@@ -1815,7 +1856,7 @@ async function renderSettings() {
       <div class="field" style="margin-bottom:0"><label>Валюта</label><input id="stCur" value="${esc(s.currencySymbol || "₽")}" style="max-width:80px"></div>
     </div>
     <div class="card setsection"><div class="head"><span class="msrc">account_balance</span><span class="t">Бюджет на месяц</span></div>
-      <div class="field"><label>Лимит (₽/мес)</label><input id="stCap" class="num" inputmode="numeric" value="${s.monthlyCapKopecks ? Math.floor(s.monthlyCapKopecks / 100) : ""}"></div>
+      <div class="field"><label>Лимит (${cur()}/мес)</label><input id="stCap" class="num" inputmode="decimal" value="${s.monthlyCapKopecks ? Math.floor(s.monthlyCapKopecks / 100) : ""}"></div>
       <div class="footer-note" style="margin-top:-6px;margin-bottom:10px">Пусто — общий лимит выключен</div>
       <div class="setrow"><div class="lbl">Связать с доходом</div>
         <label class="switch"><input type="checkbox" id="stLink" ${s.capLinkedIncome ? "checked" : ""}><span class="sl"></span></label></div>
@@ -1898,11 +1939,12 @@ async function renderSettings() {
     } catch (e) { snackbar(e.message); }
   };
   async function saveCap() {
-    const capRub = el.querySelector("#stCap").value.replace(/[^\d]/g, "");
+    // v1.12.0: decimals allowed (the old \d-only filter mangled "1500,50")
+    const kop = toKopecks(el.querySelector("#stCap").value);
     const pct = parseFloat(el.querySelector("#stPct").value) || 0;
     try {
       const r = await api("POST", "/api/budget/cap", {
-        monthlyCapKopecks: parseInt(capRub || "0", 10) * 100,
+        monthlyCapKopecks: kop,
         capLinkedIncome: el.querySelector("#stLink").checked,
         capIncomePct: pct,
       });
