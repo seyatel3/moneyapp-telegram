@@ -131,7 +131,7 @@ let selCat = "";
 // store.state). The server keeps only an opaque encrypted blob
 // (web/crypto.js + /api/blob in app.py); the PIN key is derived locally and
 // never leaves the app, so the server owner cannot read any user's data.
-const WEB_APP_VERSION = 15; // must equal app.py WEB_VERSION (stale-JS banner)
+const WEB_APP_VERSION = 16; // must equal app.py WEB_VERSION (stale-JS banner)
 const C = window.MACrypto;
 const M = window.MALogic;
 const authCtx = { mode: null, legacyExport: null };
@@ -1109,37 +1109,41 @@ async function renderBudget() {
 function paintBudget(b) {
   const el = document.getElementById("screen-budget");
   const bp = state.budgetPeriod;
+  // v1.13.0 (Android canon): the empty state means NOTHING is configured —
+  // no plans AND a disabled cap. Plans with a disabled cap is a normal
+  // budget, and the "add plan" CTA then lives above the cards; in the true
+  // empty state the CTA moves inside the empty card (and the button above
+  // is hidden).
+  const isEmpty = b.plans.length === 0 && b.capState === "Disabled";
   let capHtml = "";
-    if (b.capState === "Disabled") {
-      capHtml = `<div class="card">
-        <div class="empty" style="padding:12px 0">
-          <div class="box"><span class="msrc">receipt_long</span></div>
-          <div class="t">Бюджет не настроен</div>
-          <div class="h">Настройте лимит в Настройках или добавьте план</div>
-        </div></div>`;
-    } else if (b.capState === "AwaitingIncome") {
+    if (b.capState === "AwaitingIncome") {
       capHtml = `<div class="card">
         <div class="row-between"><div class="card-title">Лимит на месяц</div>
         <div class="capstat" style="color:var(--warning-text)">Ждём доходы</div></div>
         <div class="footer-note">Лимит = ${Math.round(b.capInfo.pct)}% дохода за месяц. Он появится автоматически, как только за этот месяц будут записаны доходы.</div>
         <div class="footer-note">Расходовано за месяц: ${fmtMoney(b.capInfo.spentKopecks)}</div>
       </div>`;
-    } else {
+    } else if (b.capState === "Ready" || b.capState === "MedianBased") {
       const info = b.capInfo;
-      const st = info.status;
+      const st = info.status
+        || (info.spentKopecks > info.capKopecks * 1.1 ? "OVER"
+            : info.spentKopecks >= info.capKopecks * 0.9 ? "CLOSE" : "OK");
       const statusTxt = st === "OVER" ? "Лимит превышен" : st === "CLOSE" ? "Близко к лимиту" : "В норме";
       const statusCls = st === "OVER" ? "var(--expense-text)" : st === "CLOSE" ? "var(--warning-text)" : "var(--income-text)";
-      const pct = Math.min(150, info.spentKopecks * 100 / info.capKopecks);
       const barColor = st === "OVER" ? "var(--expense)" : st === "CLOSE" ? "var(--warning)" : "var(--income)";
-      const note = b.capState === "MedianBased"
-        ? `Доходы за этот месяц ещё не записаны. Лимит = ${Math.round(info.pct)}% от медианного дохода за год (${fmtMoney(info.medianIncomeKopecks)}).` : "";
+      const pct = info.capKopecks > 0 ? info.spentKopecks * 100 / info.capKopecks : 0;
+      // v1.13.0: the percentage sits on the RIGHT of the amounts row (Android
+      // CapCard), the bar clamps at 150%, and the median cap shows the median
+      // note instead of the remaining/overrun line (Android MedianCapCard).
+      const foot = b.capState === "MedianBased"
+        ? `<div class="footer-note">Доходы за этот месяц ещё не записаны. Лимит = ${Math.round(info.pct)}% от медианного дохода за год (${fmtMoney(info.medianIncomeKopecks)}).</div>`
+        : `<div class="footer-note" style="color:${info.spentKopecks > info.capKopecks ? "var(--expense-text)" : "var(--on-surface-var)"}">${info.spentKopecks > info.capKopecks ? "Превышение " + fmtMoney(info.spentKopecks - info.capKopecks) : "Осталось " + fmtMoney(info.capKopecks - info.spentKopecks)}</div>`;
       capHtml = `<div class="card">
         <div class="row-between"><div class="card-title">Лимит на месяц</div>
         <div class="capstat" style="color:${statusCls}">${statusTxt}</div></div>
-        <div class="nums" style="margin-top:8px;font-size:16px;font-weight:600">${fmtMoney(info.spentKopecks)} / ${fmtMoney(info.capKopecks)} <span style="color:${statusCls};font-size:14px;font-weight:600">${Math.round(pct)}%</span></div>
-        <div class="progress" style="margin-top:8px"><div style="width:${pct}%;background:${barColor}"></div></div>
-        <div class="footer-note">${info.spentKopecks > info.capKopecks ? "Превышение " + fmtMoney(info.spentKopecks - info.capKopecks) : "Осталось " + fmtMoney(info.capKopecks - info.spentKopecks)}</div>
-        ${note ? `<div class="footer-note">${note}</div>` : ""}
+        <div class="nums" style="margin-top:8px;display:flex;justify-content:space-between;align-items:baseline;font-size:16px;font-weight:600"><span>${fmtMoney(info.spentKopecks)} / ${fmtMoney(info.capKopecks)}</span><span style="color:${statusCls};font-size:14px">${Math.round(pct)}%</span></div>
+        <div class="progress" style="margin-top:8px"><div style="width:${Math.min(150, pct)}%;background:${barColor}"></div></div>
+        ${foot}
       </div>`;
     }
     const typeSec = (type, title) => {
@@ -1151,10 +1155,16 @@ function paintBudget(b) {
         <span style="font-size:16px;font-weight:700;color:${col}">${title}</span></div>` +
         plans.map(p => {
           const t = tintOf(p.category);
+          // v1.13.0 (Android canon): UNDER is a WARNING color (not an error),
+          // the bar clamps at 150%, and the difference is planned − actual —
+          // under the plan shows "+X" (green), over the plan "−X" (red).
           const stIco = p.status === "OVER" ? ["error", "var(--expense-text)"]
             : p.status === "CLOSE" ? ["priority_high", "var(--warning-text)"]
-            : p.status === "UNDER" ? ["trending_down", "var(--expense-text)"]
+            : p.status === "UNDER" ? ["trending_down", "var(--warning-text)"]
             : ["check", "var(--income-text)"];
+          const bar = p.status === "OVER" ? "var(--expense)"
+            : (p.status === "CLOSE" || p.status === "UNDER") ? "var(--warning)" : "var(--income)";
+          const diff = p.plannedKopecks - p.actualKopecks;
           return `<div class="card plan-card" data-plan="${esc(p.category)}|${p.type}|${p.plannedKopecks}|${p.source}" style="cursor:pointer">
             <div class="r1">
               <div class="ic" style="background:${hexA(t, 0.14)};color:${t}"><span class="msrc">${catIcon(p.category)}</span></div>
@@ -1162,12 +1172,19 @@ function paintBudget(b) {
               <span class="st msrc" style="color:${stIco[1]}">${stIco[0]}</span>
               <div class="nums" style="color:${col}">${fmtMoney(p.actualKopecks)} / ${fmtMoney(p.plannedKopecks)}</div>
             </div>
-            <div class="progress" style="margin-top:8px"><div style="width:${Math.min(100, p.pct)}%;background:${stIco[1] === "var(--income-text)" ? "var(--income)" : stIco[1] === "var(--warning-text)" ? "var(--warning)" : "var(--expense)"}"></div></div>
-            <div class="ftr"><span style="color:${p.actualKopecks >= p.plannedKopecks ? "var(--income-text)" : "var(--expense-text)"}">Разница: ${p.actualKopecks >= p.plannedKopecks ? "+" : "−"}${fmtMoney(Math.abs(p.actualKopecks - p.plannedKopecks))}</span>
+            <div class="progress" style="margin-top:8px"><div style="width:${Math.min(150, p.pct)}%;background:${bar}"></div></div>
+            <div class="ftr"><span style="color:${diff >= 0 ? "var(--income-text)" : "var(--expense-text)"}">Разница: ${diff >= 0 ? "+" : "−"}${fmtMoney(Math.abs(diff))}</span>
             <span style="color:${stIco[1]}">${Math.round(p.pct)}%</span></div>
           </div>`;
         }).join("");
     };
+    const emptyHtml = isEmpty ? `<div class="card">
+      <div class="empty" style="padding:28px 16px">
+        <div class="box"><span class="msrc">receipt_long</span></div>
+        <div class="t">Бюджет не настроен</div>
+        <div class="h">Настройте план бюджета для этого месяца</div>
+        <div style="text-align:center;margin-top:12px"><button class="btn tonal" id="bAddPlan"><span class="msrc">add</span>Добавить план</button></div>
+      </div></div>` : "";
     el.innerHTML = `
       <div class="stepper">
         <button class="iconbtn" id="bPrev"><span class="msrc">chevron_left</span></button>
@@ -1176,7 +1193,8 @@ function paintBudget(b) {
         <button class="iconbtn" id="bToday" aria-label="Текущий месяц"><span class="msrc">date_range</span></button>
       </div>
       ${capHtml}
-      <button class="btn tonal" id="bAddPlan" style="margin-bottom:8px"><span class="msrc">add</span>Добавить план</button>
+      ${isEmpty ? "" : `<button class="btn tonal" id="bAddPlan" style="margin-bottom:8px"><span class="msrc">add</span>Добавить план</button>`}
+      ${emptyHtml}
       ${typeSec("INCOME", "Доходы")}
       ${typeSec("EXPENSE", "Расходы")}
       ${typeSec("SAVINGS", "Сбережения")}`;
@@ -1206,7 +1224,9 @@ function openPlanDialog(plan) {
   const editing = !!plan;
   let selType = plan ? plan.type : "EXPENSE";
   const cats = () => state.categories.filter(c => c.type === selType && c.isVisible !== 0);
-  let selCat = plan ? plan.cat : (cats()[0] ? cats()[0].name : "");
+  // v1.13.0 (Android canon): no preselected category — the dialog starts
+  // empty and the user picks a chip (switching type also clears the pick).
+  let selCat = plan ? plan.cat : "";
   const dv = dialog({
     title: editing ? "Изменить план" : "Новый план",
     body: `
@@ -1221,25 +1241,8 @@ function openPlanDialog(plan) {
       ${plan && plan.source === "prev" ? `<div class="footer-note" style="margin-top:2px">План скопирован из прошлого месяца. Сохранение задаст план только на этот месяц.</div>` : ""}`,
     buttons: [
       { label: "Отмена", cls: "", act: "c", onclick: () => {} },
-      { label: editing ? "Сохранить" : "Добавить", cls: "", act: "s", close: false, onclick: async () => {
-          const kop = toKopecks(dv.querySelector("#plAmt").value);
-          if (!selCat || !(kop > 0)) { haptic("error"); snackbar("Заполните категорию и сумму"); return; } // v1.14
-          const btn = dv.querySelector(".dbtn[data-act='s']");
-          btn.disabled = true; btn.textContent = "Сохраняю…";
-          try {
-            // the POST response carries the fresh budget — no extra GET needed
-            const b = await api("POST", "/api/budget/plan", {
-              year: state.budgetPeriod.year, month: state.budgetPeriod.month,
-              category: selCat, type: selType, plannedAmountKopecks: kop,
-            });
-            haptic("success"); snackbar("План сохранён"); // v1.14
-            closeDialog();
-            paintBudget(b);
-          } catch (e) {
-            btn.disabled = false; btn.textContent = editing ? "Сохранить" : "Добавить";
-            haptic("error"); snackbar(e.message); // v1.14
-          }
-        } },
+      // v1.13.0 (Android canon): "Удалить" sits between cancel and save, and
+      // the save button always reads "Сохранить" (new and edit alike)
       ...(editing && plan.source === "explicit" ? [{ label: "Удалить", cls: "danger", act: "d", close: false, onclick: async () => {
           const btn = dv.querySelector(".dbtn[data-act='d']");
           // v1.12.0: two-step confirm (Android parity) — first tap arms the button
@@ -1265,6 +1268,25 @@ function openPlanDialog(plan) {
             haptic("error"); snackbar(e.message); // v1.14
           }
         } }] : []),
+      { label: "Сохранить", cls: "", act: "s", close: false, onclick: async () => {
+          const kop = toKopecks(dv.querySelector("#plAmt").value);
+          if (!selCat || !(kop > 0)) { haptic("error"); snackbar("Заполните категорию и сумму"); return; } // v1.14
+          const btn = dv.querySelector(".dbtn[data-act='s']");
+          btn.disabled = true; btn.textContent = "Сохраняю…";
+          try {
+            // the POST response carries the fresh budget — no extra GET needed
+            const b = await api("POST", "/api/budget/plan", {
+              year: state.budgetPeriod.year, month: state.budgetPeriod.month,
+              category: selCat, type: selType, plannedAmountKopecks: kop,
+            });
+            haptic("success"); snackbar("План сохранён"); // v1.14
+            closeDialog();
+            paintBudget(b);
+          } catch (e) {
+            btn.disabled = false; btn.textContent = "Сохранить";
+            haptic("error"); snackbar(e.message); // v1.14
+          }
+        } },
     ],
   });
   function renderCats() {
@@ -1280,7 +1302,7 @@ function openPlanDialog(plan) {
     dv.querySelectorAll("#plType button").forEach(x => x.classList.remove("active"));
     b.classList.add("active");
     selType = b.dataset.t;
-    selCat = cats()[0] ? cats()[0].name : "";
+    selCat = ""; // v1.13.0: Android clears the pick on type switch
     renderCats();
   });
   renderCats();

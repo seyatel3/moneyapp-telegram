@@ -48,7 +48,7 @@ MAX_BODY = 8 * 1024 * 1024
 # Bump on every web/ deploy. Served at GET /api/version (no auth); the mini-app
 # shows a reload banner when its own embedded version differs (static files
 # are cached with max-age=300).
-WEB_VERSION = 15
+WEB_VERSION = 16
 
 # ---------------------------------------------------------------- config ---
 def load_env():
@@ -351,8 +351,15 @@ def cap_state(db, settings, year, month):
         else:
             median_cap = 0
         if median_cap > 0:
+            # v1.13.0: the cap status is part of the payload — Android's
+            # MedianBased carries a full BudgetCapInfo (OK < 90%, CLOSE
+            # 90–110%, OVER > 110%), and the web card colors the bar/label
+            # from it.
+            mst = ("OVER" if spent > median_cap * 1.1
+                   else "CLOSE" if spent >= median_cap * 0.9 else "OK")
             return "MedianBased", {"capKopecks": median_cap, "spentKopecks": spent,
-                                   "pct": pct, "medianIncomeKopecks": median}
+                                   "pct": pct, "medianIncomeKopecks": median,
+                                   "status": mst}
         return "AwaitingIncome", {"pct": pct, "spentKopecks": spent}
     return "Disabled", None
 
