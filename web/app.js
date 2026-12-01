@@ -2,7 +2,24 @@
 "use strict";
 
 const tg = window.Telegram && window.Telegram.WebApp;
-if (tg) { tg.ready(); try { tg.expand(); } catch (e) {} }
+if (tg) {
+  tg.ready();
+  try { tg.expand(); } catch (e) {}
+  // v1.14: don't let an accidental swipe close the app mid-entry (forms/drafts)
+  try { tg.disableVerticalSwipes(); } catch (e) {}
+}
+
+// Haptics inside the Telegram client; no-op in a plain browser.
+// v1.14: light for navigation, medium for opening sheets/FAB,
+// success/error notifications for data results.
+function haptic(kind) {
+  if (!tg || !tg.HapticFeedback) return;
+  try {
+    if (kind === "error") tg.HapticFeedback.notificationOccurred("error");
+    else if (kind === "success") tg.HapticFeedback.notificationOccurred("success");
+    else tg.HapticFeedback.impactOccurred(kind === "medium" ? "medium" : "light");
+  } catch (e) {}
+}
 
 // ------------------------------------------------------------- constants ---
 const MONTHS_FULL = ["Январь","Февраль","Март","Апрель","Май","Июнь","Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"];
@@ -114,7 +131,7 @@ let selCat = "";
 // store.state). The server keeps only an opaque encrypted blob
 // (web/crypto.js + /api/blob in app.py); the PIN key is derived locally and
 // never leaves the app, so the server owner cannot read any user's data.
-const WEB_APP_VERSION = 13; // must equal app.py WEB_VERSION (stale-JS banner)
+const WEB_APP_VERSION = 15; // must equal app.py WEB_VERSION (stale-JS banner)
 const C = window.MACrypto;
 const M = window.MALogic;
 const authCtx = { mode: null, legacyExport: null };
@@ -465,13 +482,25 @@ function applyTheme(mode) {
   let dark = true;
   if (mode === "light") dark = false;
   else if (mode === "dark") dark = true;
+  else if (tg && tg.colorScheme) dark = tg.colorScheme !== "light"; // v1.14: Telegram theme wins in "system" mode
   else dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
   document.body.dataset.theme = dark ? "dark" : "light";
   document.querySelector('meta[name=theme-color]').content = dark ? "#0F1115" : "#F5F7FA";
-  if (tg) { try { tg.setHeaderColor(dark ? "#0F1115" : "#F5F7FA"); } catch (e) {} }
+  if (tg) {
+    try { tg.setHeaderColor(dark ? "#0F1115" : "#F5F7FA"); } catch (e) {}
+    try { tg.setBackgroundColor(dark ? "#0F1115" : "#F5F7FA"); } catch (e) {} // v1.14: pre-load background
+  }
 }
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change",
   () => { if ((state.settings.themeMode || "system") === "system") applyTheme("system"); });
+// v1.14: the client theme can change while the app is open — re-sync "system" mode
+if (tg) {
+  try {
+    tg.onEvent("themeChanged", () => {
+      if ((state.settings.themeMode || "system") === "system") applyTheme("system");
+    });
+  } catch (e) {}
+}
 
 // -------------------------------------------------------------- snackbar ---
 let snTimer = null;
@@ -523,7 +552,21 @@ function phraseCopyText(wordsRu, wordsEn) {
 }
 
 // -------------------------------------------------------- sheet / dialog ---
+// v1.14: remember the opener so focus can come back after the overlay closes
+let lastFocusEl = null;
+function rememberFocus() {
+  const a = document.activeElement;
+  lastFocusEl = (a && a !== document.body && a !== document.documentElement) ? a : null;
+}
+function restoreFocus() {
+  if (lastFocusEl && document.contains(lastFocusEl)) {
+    try { lastFocusEl.focus(); } catch (e) {}
+  }
+  lastFocusEl = null;
+}
 function openSheet(html) {
+  rememberFocus(); // v1.14
+  haptic("medium"); // v1.14
   const ov = document.getElementById("overlay");
   const sh = document.getElementById("sheet");
   sh.innerHTML = '<div class="grab"></div>' + html;
@@ -533,6 +576,7 @@ function openSheet(html) {
   ov.classList.remove("hidden");
   document.body.style.overflow = "hidden";
   makeSheetHandleDraggable(sh);
+  sh.focus(); // v1.14: move focus into the dialog (role=dialog, tabindex=-1)
   return sh;
 }
 // v1.11.7: the sheet collapses only when the top handle is dragged down
@@ -567,12 +611,14 @@ function makeSheetHandleDraggable(sh) {
   grab.addEventListener("pointercancel", finish);
 }
 function closeSheet() {
+  haptic("light"); // v1.14
   const sh = document.getElementById("sheet");
   sh.style.transform = "";
   sh.style.transition = "";
   document.getElementById("overlay").classList.add("hidden");
   sh.innerHTML = "";
   document.body.style.overflow = "";
+  restoreFocus(); // v1.14
 }
 function closeDialog() {
   // Hides the dialog AND the overlay: the overlay (fixed, full-screen)
@@ -580,9 +626,11 @@ function closeDialog() {
   document.getElementById("dialog").classList.add("hidden");
   document.getElementById("overlay").classList.add("hidden");
   document.body.style.overflow = "";
+  restoreFocus(); // v1.14
 }
 function dialog(opts) {
   // opts: {title, text, fields:[{id,label,type,value,placeholder,inputclass}], buttons:[{label,cls,onclick}]}
+  rememberFocus(); // v1.14
   const dv = document.getElementById("dialog");
   const ov = document.getElementById("overlay");
   let h = `<h3>${esc(opts.title)}</h3>`;
@@ -602,9 +650,12 @@ function dialog(opts) {
   dv.classList.remove("hidden");
   ov.classList.remove("hidden");
   document.body.style.overflow = "hidden";
+  const firstField = dv.querySelector("input, textarea"); // v1.14: focus first field (or the dialog itself)
+  (firstField || dv).focus();
   for (const b of (opts.buttons || [])) {
     const el = dv.querySelector(`[data-act="${b.act}"]`);
     if (el) el.onclick = () => {
+      haptic("light"); // v1.14
       const vals = {};
       for (const f of (opts.fields || [])) vals[f.id] = dv.querySelector(`#dlg_${f.id}`).value;
       if (b.getVals) b.getVals(vals);
@@ -619,6 +670,7 @@ function dialog(opts) {
 const TITLES = { dashboard: "Дашборд", operations: "Операции", budget: "Бюджет", goals: "Цели", analytics: "Анализ" };
 
 function showTab(tab) {
+  const changed = state.tab !== tab; // v1.14
   state.tab = tab;
   state.sub = null;
   document.body.classList.remove("nobnav");
@@ -627,12 +679,18 @@ function showTab(tab) {
   document.getElementById("topTitle").textContent = TITLES[tab];
   document.getElementById("settingsBtn").classList.remove("hidden");
   document.getElementById("backBtn").classList.add("hidden");
-  document.querySelectorAll(".navitem").forEach(n => n.classList.toggle("active", n.dataset.tab === tab));
+  document.querySelectorAll(".navitem").forEach(n => {
+    const on = n.dataset.tab === tab;
+    n.classList.toggle("active", on);
+    if (on) n.setAttribute("aria-current", "page"); else n.removeAttribute("aria-current"); // v1.14
+  });
   const showFab = (tab === "dashboard" || tab === "operations");
   document.getElementById("fab").classList.toggle("hidden", !showFab);
+  if (changed) haptic("light"); // v1.14
   refresh();
 }
 function openSub(name) {
+  haptic("light"); // v1.14
   state.sub = name;
   document.body.classList.add("nobnav");
   for (const s of document.querySelectorAll(".screen")) s.classList.remove("active");
@@ -652,7 +710,7 @@ function refresh() {
 document.querySelectorAll(".navitem").forEach(n => n.onclick = () => showTab(n.dataset.tab));
 document.getElementById("settingsBtn").onclick = () => openSub("settings");
 document.getElementById("backBtn").onclick = () => showTab(state.tab);
-document.getElementById("fab").onclick = () => openTxSheet(null);
+document.getElementById("fab").onclick = () => { haptic("medium"); openTxSheet(null); }; // v1.14
 document.getElementById("overlay").onclick = (e) => { if (e.target.id === "overlay") closeSheet(); };
 
 // ================================================================ DASH ====
@@ -977,9 +1035,9 @@ function openTxSheet(tx) {
       if (state.sheetTxId) await api("PUT", "/api/transactions/" + state.sheetTxId, body);
       else await api("POST", "/api/transactions", body);
       closeSheet();
-      snackbar(editing ? "Транзакция обновлена" : "Транзакция добавлена");
+      haptic("success"); snackbar(editing ? "Транзакция обновлена" : "Транзакция добавлена"); // v1.14
       refresh();
-    } catch (e) { snackbar(e.message); }
+    } catch (e) { haptic("error"); snackbar(e.message); } // v1.14: haptic on failure
   };
   const del = sh.querySelector("#shDel");
   if (del) del.onclick = () => {
@@ -991,8 +1049,8 @@ function openTxSheet(tx) {
         { label: "Удалить", cls: "danger", act: "d", onclick: async () => {
             try {
               await api("DELETE", "/api/transactions", null, { id: state.sheetTxId });
-              closeSheet(); snackbar("Удалено"); refresh();
-            } catch (e) { snackbar(e.message); }
+              haptic("success"); closeSheet(); snackbar("Удалено"); refresh(); // v1.14
+            } catch (e) { haptic("error"); snackbar(e.message); } // v1.14: haptic on failure
           } },
       ],
     });
@@ -1009,14 +1067,14 @@ function quickAddCategory(type) {
           const name = vals.name.trim();
           if (!name) return;
           if (state.categories.some(c => c.type === type && c.name.toLowerCase() === name.toLowerCase())) {
-            snackbar("Категория с таким названием уже есть"); return;
+            haptic("error"); snackbar("Категория с таким названием уже есть"); return; // v1.14
           }
           try {
             const r = await api("POST", "/api/categories", { type, name });
             state.categories = r.categories;
             const added = r.categories.find(c => c.type === type && c.name === name);
             if (added) { selCat = name; renderCatsLocal(); }
-          } catch (e) { snackbar(e.message); }
+          } catch (e) { haptic("error"); snackbar(e.message); } // v1.14: haptic on failure
         } },
     ],
   });
@@ -1165,7 +1223,7 @@ function openPlanDialog(plan) {
       { label: "Отмена", cls: "", act: "c", onclick: () => {} },
       { label: editing ? "Сохранить" : "Добавить", cls: "", act: "s", close: false, onclick: async () => {
           const kop = toKopecks(dv.querySelector("#plAmt").value);
-          if (!selCat || !(kop > 0)) { snackbar("Заполните категорию и сумму"); return; }
+          if (!selCat || !(kop > 0)) { haptic("error"); snackbar("Заполните категорию и сумму"); return; } // v1.14
           const btn = dv.querySelector(".dbtn[data-act='s']");
           btn.disabled = true; btn.textContent = "Сохраняю…";
           try {
@@ -1174,12 +1232,12 @@ function openPlanDialog(plan) {
               year: state.budgetPeriod.year, month: state.budgetPeriod.month,
               category: selCat, type: selType, plannedAmountKopecks: kop,
             });
-            snackbar("План сохранён");
+            haptic("success"); snackbar("План сохранён"); // v1.14
             closeDialog();
             paintBudget(b);
           } catch (e) {
             btn.disabled = false; btn.textContent = editing ? "Сохранить" : "Добавить";
-            snackbar(e.message);
+            haptic("error"); snackbar(e.message); // v1.14
           }
         } },
       ...(editing && plan.source === "explicit" ? [{ label: "Удалить", cls: "danger", act: "d", close: false, onclick: async () => {
@@ -1200,11 +1258,11 @@ function openPlanDialog(plan) {
               category: plan.cat, type: plan.type,
             });
             closeDialog();
-            snackbar("План удалён");
+            haptic("success"); snackbar("План удалён"); // v1.14
             paintBudget(b);
           } catch (e) {
             btn.disabled = false; btn.textContent = "Удалить";
-            snackbar(e.message);
+            haptic("error"); snackbar(e.message); // v1.14
           }
         } }] : []),
     ],
@@ -1293,8 +1351,8 @@ async function renderGoals() {
         buttons: [
           { label: "Отмена", cls: "", act: "c", onclick: () => {} },
           { label: "Удалить", cls: "danger", act: "d", onclick: async () => {
-              try { await api("DELETE", "/api/goals", null, { id: g.id }); snackbar("Цель удалена"); renderGoals(); }
-              catch (e) { snackbar(e.message); }
+              try { await api("DELETE", "/api/goals", null, { id: g.id }); haptic("success"); snackbar("Цель удалена"); renderGoals(); } // v1.14
+              catch (e) { haptic("error"); snackbar(e.message); } // v1.14
             } },
         ],
       });
@@ -1315,7 +1373,7 @@ function goalDialog(g) {
       { label: "Отмена", cls: "", act: "c", onclick: () => {} },
       { label: editing ? "Сохранить" : "Создать", cls: "", act: "s", onclick: async (vals) => {
           const target = toKopecks(vals.target);
-          if (!vals.name.trim() || !(target > 0)) { snackbar("Заполните название и сумму"); return; }
+          if (!vals.name.trim() || !(target > 0)) { haptic("error"); snackbar("Заполните название и сумму"); return; } // v1.14
           const dv = document.getElementById("dialog");
           const dl = dv.querySelector("#dlg_deadline").value;
           const body = { name: vals.name.trim(), description: vals.desc, targetAmountKopecks: target,
@@ -1323,10 +1381,10 @@ function goalDialog(g) {
           try {
             if (editing) await api("PUT", "/api/goals", body, { id: g.id });
             else await api("POST", "/api/goals", body);
-            snackbar(editing ? "Цель обновлена" : "Цель создана");
+            haptic("success"); snackbar(editing ? "Цель обновлена" : "Цель создана"); // v1.14
             closeDialog();
             renderGoals();
-          } catch (e) { snackbar(e.message); }
+          } catch (e) { haptic("error"); snackbar(e.message); } // v1.14: haptic on failure
         } },
     ],
   });
@@ -1340,12 +1398,12 @@ function contributeDialog(g) {
       { label: "Отмена", cls: "", act: "c", onclick: () => {} },
       { label: "Внести", cls: "", act: "s", onclick: async (vals) => {
           const amt = toKopecks(vals.amt);
-          if (!(amt > 0)) { snackbar("Введите сумму"); return; }
+          if (!(amt > 0)) { haptic("error"); snackbar("Введите сумму"); return; } // v1.14
           try {
             await api("POST", "/api/goals_contribute", { amountKopecks: amt }, { id: g.id });
             snackbar("Взнос добавлен в копилку");
             renderGoals();
-          } catch (e) { snackbar(e.message); }
+          } catch (e) { haptic("error"); snackbar(e.message); } // v1.14: haptic on failure
         } },
     ],
   });
@@ -1434,7 +1492,7 @@ async function renderAnalytics() {
 const EXPL = {
   bars: "Столбцы — доход и расход по каждому месяцу выбранного года. Зелёный — поступления, красный — траты. Копилка (сбережения) в доход не входит, это отдельный тип операции.",
   cum: "Накопительный итог: сколько сейчас в копилке с начала года. Линия растёт на сумму вложений в каждый месяц и падает на траты из накоплений (снятия).",
-  donut: "Распределение расходов по категориям за текущий год. Размер сектора пропорционален сумме трат в категории. Показаны 5 крупнейших, остальное — сектор «Прочее». Траты из накоплений учитываются как расходы.",
+  donut: "Распределение расходов по категориям за текущий год. Размер сектора пропорционален сумме трат в категории. Показаны 5 крупнейших, остальное — сектор «Остальное». Траты из накоплений учитываются как расходы.",
   top5: "5 категорий с самыми большими тратами за текущий год. Сумма — все расходы этой категории с января по декабрь, отсортировано по убыванию. Траты из накоплений учитываются как расходы.",
   mtable: "Помесячные итоги: доход, расход и сбережения за каждый месяц года. Показаны только месяцы, где была хотя бы одна операция.",
   rates: "Норма сбережений помесячно: сколько процентов дохода ушло в копилку. Формула: сбережения месяца ÷ доход месяца × 100. Месяцы без дохода не учитываются.",
@@ -1754,15 +1812,19 @@ function drawDonut(wrap, donut, total) {
     return;
   }
   const size = 190;
-  let html = `<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
-    <canvas id="donutC" width="${size}" height="${size}" style="width:${size}px;height:${size}px"></canvas>
-    <div style="flex:1;min-width:140px">` +
+  // v1.15: donut centered, legend always below — parity with the Android
+  // CategoryDonutChart (Box fillMaxWidth + Center; legend rows after Spacer).
+  // The old side-by-side flex wrapped on phones and left the donut left-aligned.
+  let html = `<div style="display:flex;justify-content:center;padding:4px 0">
+    <canvas id="donutC" width="${size}" height="${size}" style="width:${size}px;height:${size}px"
+      role="img" aria-label="Расходы по категориям. Итого ${fmtMoney(total)}"></canvas></div>
+    <div style="margin-top:12px">` +
     donut.map(d => {
       const t = tintOf(d.category);
       const pc = total ? Math.round(d.amountKopecks * 100 / total) : 0;
       return `<div class="a-row"><span class="sw" style="background:${t}"></span><span class="nm">${esc(d.category)}</span>
         <span class="am">${fmtMoney(d.amountKopecks)}</span><span class="pc">${pc}%</span></div>`;
-    }).join("") + `</div></div>`;
+    }).join("") + `</div>`;
   wrap.innerHTML = html;
   const c = wrap.querySelector("#donutC");
   const ctx = c.getContext("2d");
@@ -1906,7 +1968,7 @@ async function renderSettings() {
       await api("PUT", "/api/settings", { username: el.querySelector("#stUser").value, currencySymbol: el.querySelector("#stCur").value });
       state.settings = (await api("GET", "/api/settings")).settings;
       snackbar("Сохранено");
-    } catch (e) { snackbar(e.message); }
+    } catch (e) { haptic("error"); snackbar(e.message); } // v1.14: haptic on failure
   };
   el.querySelector("#stUser").onchange = saveUser;
   el.querySelector("#stCur").onchange = saveUser;
@@ -1927,7 +1989,7 @@ async function renderSettings() {
       });
       snackbar(val ? "Шаблон сохранён" : "Шаблон удалён");
       renderSettings();
-    } catch (e) { snackbar(e.message); }
+    } catch (e) { haptic("error"); snackbar(e.message); } // v1.14: haptic on failure
   });
   const cp = el.querySelector("#stCopyPrev");
   if (cp) cp.onchange = async () => {
@@ -1936,7 +1998,7 @@ async function renderSettings() {
       state.settings = (await api("GET", "/api/settings")).settings;
       snackbar("Готово");
       renderSettings();
-    } catch (e) { snackbar(e.message); }
+    } catch (e) { haptic("error"); snackbar(e.message); } // v1.14: haptic on failure
   };
   async function saveCap() {
     // v1.12.0: decimals allowed (the old \d-only filter mangled "1500,50")
@@ -1950,7 +2012,7 @@ async function renderSettings() {
       });
       state.settings = r.settings;
       snackbar("Бюджет сохранён");
-    } catch (e) { snackbar(e.message); }
+    } catch (e) { haptic("error"); snackbar(e.message); } // v1.14: haptic on failure
   }
   el.querySelectorAll(".radio").forEach(r => r.onclick = async () => {
     try {
@@ -1958,7 +2020,7 @@ async function renderSettings() {
       state.settings = (await api("GET", "/api/settings")).settings;
       applyTheme(r.dataset.th);
       renderSettings();
-    } catch (e) { snackbar(e.message); }
+    } catch (e) { haptic("error"); snackbar(e.message); } // v1.14: haptic on failure
   });
   el.querySelector("#stExport").onclick = async () => {
     try {
@@ -1971,7 +2033,7 @@ async function renderSettings() {
       a.click();
       URL.revokeObjectURL(url);
       snackbar(`Резервная копия создана: ${data.transactions.length} транзакций`);
-    } catch (e) { snackbar(e.message); }
+    } catch (e) { haptic("error"); snackbar(e.message); } // v1.14: haptic on failure
   };
   el.querySelector("#stImport").onclick = () => el.querySelector("#stImportFile").click();
   el.querySelector("#stImportFile").onchange = async (e) => {
@@ -2167,7 +2229,7 @@ function catDialog(cat, defaultType) {
             closeDialog();
             renderCategories();
             snackbar("Готово");
-          } catch (e) { snackbar(e.message); }
+          } catch (e) { haptic("error"); snackbar(e.message); } // v1.14: haptic on failure
         } },
     ],
   });

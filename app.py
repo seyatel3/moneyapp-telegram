@@ -48,7 +48,7 @@ MAX_BODY = 8 * 1024 * 1024
 # Bump on every web/ deploy. Served at GET /api/version (no auth); the mini-app
 # shows a reload banner when its own embedded version differs (static files
 # are cached with max-age=300).
-WEB_VERSION = 13
+WEB_VERSION = 15
 
 # ---------------------------------------------------------------- config ---
 def load_env():
@@ -950,12 +950,15 @@ class Api:
         donut = list(top5)
         rest = sum(r["t"] for r in rows[5:])
         if rest > 0:
+            # v1.12.1: the rest sector is «Остальное», not «Прочее» — a real
+            # «Прочее» category keeps its true value, equal to the Топ-5 card's
+            # (parity with the Android donut, bugfix 2026-12-01).
             for d in donut:
-                if d["category"] == "Прочее":
+                if d["category"] == "Остальное":
                     d["amountKopecks"] += rest
                     break
             else:
-                donut.append({"category": "Прочее", "amountKopecks": rest})
+                donut.append({"category": "Остальное", "amountKopecks": rest})
         rates = []
         for t in monthly:
             if t["income"] > 0:
