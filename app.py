@@ -950,18 +950,19 @@ class Api:
             "GROUP BY category ORDER BY t DESC", (y0, y1)).fetchall()
         total_exp = sum(r["t"] for r in rows)
         top5 = [{"category": r["category"], "amountKopecks": r["t"]} for r in rows[:5]]
-        donut = list(top5)
+        donut = [dict(d) for d in top5]
         rest = sum(r["t"] for r in rows[5:])
+        # v1.12.3: everything outside the top-5 is folded into «Прочее»
+        # (user decision 2026-12-01). When a real «Прочее» category is in the
+        # top-5, both the donut sector and the card row get the folded number
+        # (parity with the Android analytics screen).
         if rest > 0:
-            # v1.12.1: the rest sector is «Остальное», not «Прочее» — a real
-            # «Прочее» category keeps its true value, equal to the Топ-5 card's
-            # (parity with the Android donut, bugfix 2026-12-01).
-            for d in donut:
-                if d["category"] == "Остальное":
-                    d["amountKopecks"] += rest
-                    break
+            i = next((i for i, d in enumerate(donut) if d["category"] == "Прочее"), None)
+            if i is None:
+                donut.append({"category": "Прочее", "amountKopecks": rest})
             else:
-                donut.append({"category": "Остальное", "amountKopecks": rest})
+                donut[i]["amountKopecks"] += rest
+                top5[i]["amountKopecks"] += rest
         rates = []
         for t in monthly:
             if t["income"] > 0:
